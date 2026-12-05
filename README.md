@@ -18,6 +18,10 @@ Live: https://nadeem9986.github.io/mintkit/
 - **Daily:** Currency Converter (ECB rates via Frankfurter, the only network call), Income Tax Calculator (India, new vs old regime), Compress Image to KB, Compress PDF, Time Zone Converter, Sign PDF
 - **Files & PDF:** QR Code Generator, Merge PDF, Images to PDF, ZIP Creator, File Inspector, Split PDF, Rotate & Delete PDF Pages, PDF Page Numbers & Watermark, ZIP Extractor
 
+## Performance and accuracy
+
+Line diff runs in Rust compiled to WebAssembly (`rust/`) with a JavaScript fallback. See [LANGUAGES.md](LANGUAGES.md) for which language each task uses and the measurements. Known-answer tests live in `tests/`.
+
 ## Design
 
 - Single-page app, clean URLs (GitHub Pages 404 redirect trick), instant navigation
