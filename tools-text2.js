@@ -80,18 +80,6 @@ el=>{
   $$(el,'#a').oninput=go; $$(el,'#c').onclick=()=>copy($$(el,'#o').textContent); go();
 });
 
-T('text-reverser','text','Text Reverser & Flipper','Reverse text, reverse words, flip upside down or mirror lines.',
-'<div class="panel"><textarea id="a" placeholder="Type something…">Hello World</textarea></div><div class="panel"><div class="chip-row" id="k"></div><div class="out" id="o"></div><div class="row" style="margin-top:10px"><button class="btn sm ghost" id="c">Copy</button></div></div>',
-el=>{
-  const flip={a:'ɐ',b:'q',c:'ɔ',d:'p',e:'ǝ',f:'ɟ',g:'ƃ',h:'ɥ',i:'ᴉ',j:'ɾ',k:'ʞ',l:'l',m:'ɯ',n:'u',o:'o',p:'d',q:'b',r:'ɹ',s:'s',t:'ʇ',u:'n',v:'ʌ',w:'ʍ',x:'x',y:'ʎ',z:'z','.':'˙',',':"'",'?':'¿','!':'¡','(' :')',')':'(','[':']',']':'[','_':'‾'};
-  const M={'Reverse text':s=>[...s].reverse().join(''),'Reverse words':s=>s.split(/\s+/).reverse().join(' '),'Reverse each word':s=>s.replace(/\S+/g,w=>[...w].reverse().join('')),'Reverse lines':s=>s.split('\n').reverse().join('\n'),'Upside down':s=>[...s.toLowerCase()].reverse().map(c=>flip[c]||c).join('')};
-  let cur='Reverse text';
-  $$(el,'#k').innerHTML=Object.keys(M).map(k=>'<button class="chip'+(k===cur?' on':'')+'">'+k+'</button>').join('');
-  const go=()=>{$$(el,'#o').textContent=M[cur]($$(el,'#a').value);};
-  el.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{el.querySelectorAll('.chip').forEach(x=>x.classList.remove('on'));c.classList.add('on');cur=c.textContent;go();});
-  $$(el,'#a').oninput=go; $$(el,'#c').onclick=()=>copy($$(el,'#o').textContent); go();
-});
-
 function words(n,ind){
   const o=['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen'],t=['','','twenty','thirty','forty','fifty','sixty','seventy','eighty','ninety'];
   const b100=n=>n<20?o[n]:t[Math.floor(n/10)]+(n%10?'-'+o[n%10]:'');
