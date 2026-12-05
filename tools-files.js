@@ -19,7 +19,7 @@ function fileDrop(el, label, accept, multi, cb){
   drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');cb([...e.dataTransfer.files],el.querySelector('.work'));};
   inp.onchange=()=>cb([...inp.files],el.querySelector('.work'));
 }
-const fmtKB=n=>n>1048576?(n/1048576).toFixed(2)+' MB':(n/1024).toFixed(0)+' KB';
+const fmtKB=n=>n<1024?n+' B':n>1048576?(n/1048576).toFixed(2)+' MB':(n/1024).toFixed(0)+' KB';
 
 def({id:'qr-generator', cat:'files', name:'QR Code Generator', desc:'Create a QR code for any link or text and download it.',
 mount(el){
@@ -102,7 +102,7 @@ mount(el){
       const zip=new JSZip();
       for(const f of files)zip.file(f.name,f);
       const blob=await zip.generateAsync({type:'blob',compression:'DEFLATE'});
-      work.querySelector('p').textContent='Done — '+fmtKB(blob.length)+' zipped.';
+      work.querySelector('p').textContent='Done — '+fmtKB(blob.size)+' zipped.';
       const btn=MK.h('<button class="btn" style="margin-top:10px">Download files.zip</button>');
       btn.onclick=()=>download('files.zip',blob);
       work.appendChild(btn);
