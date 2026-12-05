@@ -7,6 +7,8 @@ window.MK = (function(){
     {id:'images', name:'Images', icon:'◫', blurb:'Compress, convert, resize and crop locally'},
     {id:'utils', name:'Utilities', icon:'⌘', blurb:'Converters and everyday calculators'},
     {id:'security', name:'Security', icon:'⚿', blurb:'Passwords, hashes and one-time codes'},
+    {id:'design', name:'Design', icon:'◐', blurb:'Colors, gradients, shadows and placeholders'},
+    {id:'business', name:'Business', icon:'₹', blurb:'GST, SIP, invoices and money calculators'},
     {id:'files', name:'Files & PDF', icon:'⧉', blurb:'Merge PDFs, images to PDF, make ZIPs'},
   ];
   const TOOLS = [];           // {id,cat,name,desc,mount(el)}
