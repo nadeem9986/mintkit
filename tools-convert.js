@@ -130,7 +130,7 @@ async function pageImages(page,pdfjs,ops,lines){
 const runsText=r=>r.map(x=>x.t).join('');
 async function extractBlocks(pdf, progress, onPage){
   const pdfjs=await loadPdfjs();
-  const pages=[],pageImgs=[],pageW=[];
+  const pages=[],pageImgs=[],pageW=[],pageH=[];const hf={lines:[],imgs:[],h:842};
   for(let p=1;p<=pdf.numPages;p++){
     progress&&progress(p,pdf.numPages);
     const page=await pdf.getPage(p);
@@ -161,7 +161,7 @@ async function extractBlocks(pdf, progress, onPage){
     if(ops){try{imgs=await pageImages(page,pdfjs,ops,fin);}catch(e){imgs=[];}}
     const vf=imgs.filter(m=>m.vec);
     if(vf.length){for(let q=fin.length-1;q>=0;q--){const l=fin[q];if(vf.some(m=>l.x>=m.x-2&&l.x<=m.x1+2&&l.y>=m.y0-2&&l.y<=m.y+2))fin.splice(q,1);}}
-    pageW.push(page.getViewport({scale:1}).width);
+    pageW.push(page.getViewport({scale:1}).width);pageH.push(page.getViewport({scale:1}).height);
     pages.push(fin);
     pageImgs.push(imgs);
     if(onPage)await onPage(p,pdf.numPages,page,pages[pages.length-1],imgs);
@@ -171,7 +171,10 @@ async function extractBlocks(pdf, progress, onPage){
     const need=Math.max(3,Math.ceil(pages.length*0.3)),tk=l=>l.text.replace(/\d+/g,'#').toLowerCase().slice(0,80)+'@'+Math.round(l.y/4),ik=m=>[Math.round(m.x/4),Math.round(m.y/4),Math.round(m.pw/4),Math.round(m.ph/4)].join(',');
     const tc={},ic={};
     pages.forEach((L,pi)=>{new Set(L.map(tk)).forEach(k=>tc[k]=(tc[k]||0)+1);new Set(pageImgs[pi].map(ik)).forEach(k=>ic[k]=(ic[k]||0)+1);});
-    pages.forEach((L,pi)=>{for(let q=L.length-1;q>=0;q--)if(tc[tk(L[q])]>=need)L.splice(q,1);pageImgs[pi]=pageImgs[pi].filter(m=>ic[ik(m)]<need);});
+    let hp=0,hb=-1;pages.forEach((L,pi)=>{const c=L.filter(l=>tc[tk(l)]>=need).length+pageImgs[pi].filter(m=>ic[ik(m)]>=need).length;if(c>hb){hb=c;hp=pi;}});hf.h=pageH[hp];
+    pages.forEach((L,pi)=>{for(let q=L.length-1;q>=0;q--)if(tc[tk(L[q])]>=need){if(pi===hp)hf.lines.push(L[q]);L.splice(q,1);}
+      if(pi===hp)hf.imgs=pageImgs[pi].filter(m=>ic[ik(m)]>=need);
+      pageImgs[pi]=pageImgs[pi].filter(m=>ic[ik(m)]<need);});
   }
   /* body font size = most common (weighted by chars) */
   const hist={};pages.forEach(L=>L.forEach(l=>{const k=Math.round(l.h);hist[k]=(hist[k]||0)+l.text.length;}));
@@ -209,12 +212,12 @@ async function extractBlocks(pdf, progress, onPage){
     for(const im of pageImgs[pi].slice().sort((a,b)=>b.y-a.y)){
       let at=-1;
       blocks.forEach((k,bi)=>{if(!k.img&&k.y>=im.y-2&&k.x>=im.x-20&&k.x<=im.x1)at=bi;});
-      blocks.splice(at+1,0,{img:im.img,url:im.url,pw:im.pw,ph:im.ph,text:'',x:im.x,y:im.y});
+      blocks.splice(at+1,0,{img:im.img,url:im.url,pw:im.pw,ph:im.ph,text:'',x:im.x,y:im.y,y0:im.y0});
     }
-    for(let q=blocks.length-1;q>0;q--){const a=blocks[q-1],b=blocks[q];if(a.img&&b.img&&Math.abs(a.y-b.y)<8){(a.more=a.more||[]).push(b,...(b.more||[]));blocks.splice(q,1);}}
+    for(let q=blocks.length-1;q>0;q--){const a=blocks[q-1],b=blocks[q];if(a.img&&b.img&&Math.abs((a.y+a.y0)/2-(b.y+b.y0)/2)<Math.max(a.ph,b.ph)/2){(a.more=a.more||[]).push(b,...(b.more||[]));blocks.splice(q,1);}}
     out.push(blocks);
   });
-  return {pages:out,body};
+  return {pages:out,body,hf};
 }
 /* ---------- live conversion preview ---------- */
 function pvUI(w,opts){
@@ -277,7 +280,7 @@ function pvUI(w,opts){
 window.__mkExtract=extractBlocks;
 
 /* ---------- DOCX writer ---------- */
-async function buildDocx(pages,body){
+async function buildDocx(pages,body,hf){
   await loadLib('vendor-jszip.js');
   const z=new JSZip();
   z.file('[Content_Types].xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>');
@@ -317,13 +320,39 @@ async function buildDocx(pages,body){
         if(m){runs=runs.map(r=>({...r}));let rm=m[0].length,i=0;while(rm>0&&i<runs.length){const t=runs[i].t;if(t.length<=rm){rm-=t.length;runs.splice(i,1);}else{runs[i].t=t.slice(rm);rm=0;}}runs.unshift({t:(/^[\ue000-\uf8ff]$/.test(m[1])?'\u2022':m[1])+'\t',b:false,i:false});}
         ppr+='<w:ind w:left="'+(360+Math.round(Math.max(0,Math.min(k.x-marginX,300))/18)*360)+'" w:hanging="360"/>';
       }
+      const toc=/\.{5,}/.test(k.text)&&!style;
+      if(toc){runs=runs.map(r=>({...r,t:r.t.replace(/[\s\t]*\.{5,}[\s\t]*/g,'\t')}));ppr+='<w:tabs><w:tab w:val="left" w:pos="700"/><w:tab w:val="right" w:leader="dot" w:pos="9638"/></w:tabs>';}
       if(k.center&&!k.bullet)ppr+='<w:jc w:val="center"/>';
       b+='<w:p>'+(ppr?'<w:pPr>'+ppr+'</w:pPr>':'')+(style?k.text.split('\t').map(t=>'<w:r><w:t xml:space="preserve">'+xml(t)+'</w:t></w:r>').join('<w:r><w:tab/></w:r>'):runXml(runs))+'</w:p>';
     });
   });
+  /* running header and footer from the repeated items (trailing page numbers become a PAGE field) */
+  let sect='';const NS='xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"';
+  const part=(name,tag,lines,imgs)=>{
+    if(!lines.length&&!imgs.length)return '';
+    let x='',hr=[],n=0;
+    const rows=[];imgs.slice().sort((p,q)=>q.y-p.y||p.x-q.x).forEach(m=>{const r=rows[rows.length-1];if(r&&Math.abs((r[0].y+r[0].y0)/2-(m.y+m.y0)/2)<Math.max(r[0].ph,m.ph)/2)r.push(m);else rows.push([m]);});
+    rows.forEach(row=>{x+='<w:p>'+row.map(m=>{n++;z.file('word/media/'+name+n+'.png',m.img);hr.push('<Relationship Id="rId'+n+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/'+name+n+'.png"/>');const cx=Math.round(m.pw*12700*0.8),cy=Math.round(m.ph*12700*0.8);
+      return '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="'+cx+'" cy="'+cy+'"/><wp:docPr id="'+(900+n)+'" name="'+name+n+'"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="'+(900+n)+'" name="'+name+n+'.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId'+n+'"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="'+cx+'" cy="'+cy+'"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r><w:r><w:t xml:space="preserve">  </w:t></w:r>';}).join('')+'</w:p>';});
+    const tl=lines.slice().sort((p,q)=>q.y-p.y||p.x-q.x);const grp=[];tl.forEach(l=>{const g=grp[grp.length-1];if(g&&Math.abs(g[0].y-l.y)<3)g.push(l);else grp.push([l]);});
+    grp.forEach(g=>{x+='<w:p>'+g.map((l,gi)=>{const m=l.text.match(/^(.*?)(\d+)\s*$/);const sz=Math.max(12,Math.round(l.h*2));const rp='<w:rPr><w:sz w:val="'+sz+'"/></w:rPr>';
+      const t=m?m[1]:l.text;return (gi?'<w:r><w:tab/></w:r>':'')+'<w:r>'+rp+'<w:t xml:space="preserve">'+xml(t)+'</w:t></w:r>'+(m?'<w:fldSimple w:instr="PAGE"><w:r>'+rp+'<w:t>1</w:t></w:r></w:fldSimple>':'');}).join('')+'</w:p>';});
+    z.file('word/'+name+'1.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:'+tag+' '+NS+'>'+x+'</w:'+tag+'>');
+    if(hr.length)z.file('word/_rels/'+name+'1.xml.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+hr.join('')+'</Relationships>');
+    return name;
+  };
+  if(hf&&(hf.lines.length||hf.imgs.length)){
+    const top=m=>m.y>hf.h/2;
+    const hn=part('header','hdr',hf.lines.filter(top),hf.imgs.filter(top)),fn=part('footer','ftr',hf.lines.filter(l=>!top(l)),hf.imgs.filter(m=>!top(m)));
+    let ct='',dr='';
+    if(hn){ct+='<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>';dr+='<Relationship Id="rIdHdr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>';sect+='<w:headerReference w:type="default" r:id="rIdHdr"/>';}
+    if(fn){ct+='<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>';dr+='<Relationship Id="rIdFtr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>';sect+='<w:footerReference w:type="default" r:id="rIdFtr"/>';}
+    rels.push(dr);
+    const ctx=await z.file('[Content_Types].xml').async('string');z.file('[Content_Types].xml',ctx.replace('</Types>',ct+'</Types>'));
+  }
   if(rels.length)z.file('word/_rels/document.xml.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'+rels.join('')+'</Relationships>');
   if(!b)b='<w:p/>';
-  z.file('word/document.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>'+b+'<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>');
+  z.file('word/document.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>'+b+'<w:sectPr>'+sect+'<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="'+(hf&&hf.imgs.some(m=>m.y>hf.h/2)?1700:1134)+'" w:right="1134" w:bottom="1134" w:left="1134" w:header="400" w:footer="500" w:gutter="0"/></w:sectPr></w:body></w:document>');
   return z.generateAsync({type:'blob',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
 }
 window.__mkDocx=buildDocx;
@@ -338,12 +367,12 @@ mount(el){
     try{
       const pdf=await openPdf(f);
       const pv=pvUI(w,{target:'Word document'});
-      const {pages,body}=await extractBlocks(pdf,(p,n)=>{$$(w,'#m').textContent='Reading page '+p+' of '+n+'\u2026';},(p,n,page,lines,imgs)=>pv.page(p,n,page,lines,imgs));
+      const {pages,body,hf}=await extractBlocks(pdf,(p,n)=>{$$(w,'#m').textContent='Reading page '+p+' of '+n+'\u2026';},(p,n,page,lines,imgs)=>pv.page(p,n,page,lines,imgs));
       const chars=pages.reduce((a,b)=>a+b.reduce((c,k)=>c+k.text.length,0),0);
       if(chars<20){$$(w,'#m').innerHTML='<span class="err">No selectable text found. This looks like a scanned PDF, which needs OCR. Nothing was converted.</span>';pv.set(100,'No text found');return;}
       await pv.final(pages,body,false);
       pv.set(97,'Writing the .docx file\u2026');
-      const blob=await buildDocx(pages,body);
+      const blob=await buildDocx(pages,body,hf);
       pv.done('Done. The preview shows exactly the text that went into the file.');
       $$(w,'#m').innerHTML='Done: '+pdf.numPages+' page(s), '+chars.toLocaleString()+' characters. <button class="btn sm" id="dl">Download .docx</button>';
       $$(w,'#dl').onclick=()=>download(base(f)+'.docx',blob);
