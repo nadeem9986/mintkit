@@ -92,19 +92,11 @@ mount(el){
     '<div class="panel"><h3>Differences</h3><div id="df-out" class="out" style="padding:6px 0"></div></div>';
   el.querySelector('#df-go').onclick=()=>{
     const a=el.querySelector('#df-a').value.split('\n'), b=el.querySelector('#df-b').value.split('\n');
-    // LCS diff
-    const m=a.length,n=b.length,dp=Array.from({length:m+1},()=>new Uint16Array(n+1));
-    for(let i=m-1;i>=0;i--)for(let j=n-1;j>=0;j--)
-      dp[i][j]=a[i]===b[j]?dp[i+1][j+1]+1:Math.max(dp[i+1][j],dp[i][j+1]);
-    let out='',i=0,j=0;
-    while(i<m&&j<n){
-      if(a[i]===b[j]){out+='<div class="diff-line">  '+esc(a[i])+'</div>';i++;j++;}
-      else if(dp[i+1][j]>=dp[i][j+1]){out+='<div class="diff-line diff-del">- '+esc(a[i++])+'</div>';}
-      else{out+='<div class="diff-line diff-add">+ '+esc(b[j++])+'</div>';}
-    }
-    while(i<m)out+='<div class="diff-line diff-del">- '+esc(a[i++])+'</div>';
-    while(j<n)out+='<div class="diff-line diff-add">+ '+esc(b[j++])+'</div>';
+    MKDiff.ready.then(()=>{
+    const ops=MKDiff.diffLines(a,b);
+    const out=ops.every(o=>o===MKDiff.EQ)?'':MKDiff.render(a,b,ops,esc);
     el.querySelector('#df-out').innerHTML=out||'<div class="diff-line">(identical)</div>';
+    });
   };
 }});
 
@@ -132,17 +124,29 @@ mount(el){
 
 def({id:'markdown-preview', cat:'text', name:'Markdown Preview', desc:'Write Markdown on the left, see it rendered live on the right.',
 mount(el){
-  const md = s => esc(s)
-    .replace(/^###### (.*)$/gm,'<h6>$1</h6>').replace(/^##### (.*)$/gm,'<h5>$1</h5>')
-    .replace(/^#### (.*)$/gm,'<h4>$1</h4>').replace(/^### (.*)$/gm,'<h3>$1</h3>')
-    .replace(/^## (.*)$/gm,'<h2>$1</h2>').replace(/^# (.*)$/gm,'<h1>$1</h1>')
-    .replace(/```([\s\S]*?)```/g,'<pre><code>$1</code></pre>')
+  const inl = t => esc(t)
     .replace(/`([^`\n]+)`/g,'<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>').replace(/\*([^*\n]+)\*/g,'<i>$1</i>')
-    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>')
-    .replace(/^&gt; (.*)$/gm,'<blockquote>$1</blockquote>')
-    .replace(/^[-*] (.*)$/gm,'<li>$1</li>').replace(/^\d+\. (.*)$/gm,'<li>$1</li>')
-    .replace(/^---$/gm,'<hr>').replace(/\n{2,}/g,'<br><br>').replace(/\n/g,'<br>');
+    .replace(/\*\*([^*\n]+)\*\*|__([^_\n]+)__/g,(m,a,b)=>'<b>'+(a||b)+'</b>')
+    .replace(/\*([^*\n]+)\*|(^|[^\w])_([^_\n]+)_(?!\w)/g,(m,a,p,b)=>a?'<i>'+a+'</i>':p+'<i>'+b+'</i>')
+    .replace(/~~([^~\n]+)~~/g,'<s>$1</s>')
+    .replace(/!?\[([^\]]*)\]\((https?:[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');
+  const md = src => {
+    const L = src.replace(/\r/g,'').split('\n'); let h='', i=0;
+    while(i<L.length){
+      const ln=L[i];
+      if(/^```/.test(ln)){ let c=[]; i++; while(i<L.length&&!/^```/.test(L[i])) c.push(L[i++]); i++; h+='<pre><code>'+esc(c.join('\n'))+'</code></pre>'; continue; }
+      if(!ln.trim()){ i++; continue; }
+      let m;
+      if(m=ln.match(/^(#{1,6})\s+(.*)$/)){ h+='<h'+m[1].length+'>'+inl(m[2])+'</h'+m[1].length+'>'; i++; continue; }
+      if(/^(-{3,}|\*{3,})\s*$/.test(ln)){ h+='<hr>'; i++; continue; }
+      if(/^>\s?/.test(ln)){ let q=[]; while(i<L.length&&/^>\s?/.test(L[i])) q.push(L[i++].replace(/^>\s?/,'')); h+='<blockquote>'+inl(q.join(' '))+'</blockquote>'; continue; }
+      if(/^\s*[-*+]\s+/.test(ln)){ let it=[]; while(i<L.length&&/^\s*[-*+]\s+/.test(L[i])) it.push(L[i++].replace(/^\s*[-*+]\s+/,'')); h+='<ul>'+it.map(x=>'<li>'+inl(x)+'</li>').join('')+'</ul>'; continue; }
+      if(/^\s*\d+[.)]\s+/.test(ln)){ let it=[]; while(i<L.length&&/^\s*\d+[.)]\s+/.test(L[i])) it.push(L[i++].replace(/^\s*\d+[.)]\s+/,'')); h+='<ol>'+it.map(x=>'<li>'+inl(x)+'</li>').join('')+'</ol>'; continue; }
+      let p=[]; while(i<L.length&&L[i].trim()&&!/^(#{1,6}\s|```|>|\s*[-*+]\s|\s*\d+[.)]\s|-{3,}\s*$)/.test(L[i])) p.push(L[i++]);
+      h+='<p>'+p.map(inl).join('<br>')+'</p>';
+    }
+    return h;
+  };
   el.innerHTML = '<div class="panel"><div class="row">'+
     MK.field('Markdown','<textarea class="mono-in" id="md-in" style="min-height:260px"># Hello\n\n**Bold** and *italic*, `code`, [links](https://example.com).\n\n- one\n- two</textarea>')+
     MK.field('Preview','<div class="out" id="md-out" style="font-family:inherit;min-height:260px"></div>')+'</div></div>';
