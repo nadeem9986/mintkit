@@ -34,14 +34,27 @@ const fontFlags=(page,name,cache)=>{
 };
 const mulM=(m,n)=>[m[0]*n[0]+m[2]*n[1],m[1]*n[0]+m[3]*n[1],m[0]*n[2]+m[2]*n[3],m[1]*n[2]+m[3]*n[3],m[0]*n[4]+m[2]*n[5]+m[4],m[1]*n[4]+m[3]*n[5]+m[5]];
 /* find raster images on a page and crop them from a rendering of the page */
-async function pageImages(page,pdfjs,ops){
+async function pageImages(page,pdfjs,ops,lines){
   const OPS=pdfjs.OPS,fn=ops.fnArray,args=ops.argsArray,vp1=page.getViewport({scale:1});
-  const boxes=[];let ctm=[1,0,0,1,0,0];const st=[];
+  const boxes=[],pb=[];let ctm=[1,0,0,1,0,0];const st=[];
   for(let i=0;i<fn.length;i++){
     const f=fn[i];
     if(f===OPS.save)st.push(ctm.slice());
     else if(f===OPS.restore){if(st.length)ctm=st.pop();}
     else if(f===OPS.transform)ctm=mulM(ctm,args[i]);
+    else if(f===OPS.paintFormXObjectBegin){st.push(ctm.slice());if(args[i]&&args[i][0])ctm=mulM(ctm,args[i][0]);}
+    else if(f===OPS.paintFormXObjectEnd){if(st.length)ctm=st.pop();}
+    else if(f===OPS.constructPath){
+      const mm=args[i]&&args[i][2];
+      if(mm&&mm[0]!==undefined&&isFinite(mm[0])&&isFinite(mm[2])){
+        const xs=[mm[0],mm[2]],ys=[mm[1],mm[3]],X=[],Y=[];
+        for(const u of xs)for(const v of ys){X.push(ctm[0]*u+ctm[2]*v+ctm[4]);Y.push(ctm[1]*u+ctm[3]*v+ctm[5]);}
+        const b={x0:Math.min(...X),x1:Math.max(...X),y0:Math.min(...Y),y1:Math.max(...Y),n:1};
+        b.thin=(b.x1-b.x0<1.5||b.y1-b.y0<1.5)?1:0;
+        if((b.x1-b.x0)*(b.y1-b.y0)>0.6*vp1.width*vp1.height)continue;   /* page background */
+        if(b.x1>-1e4&&b.x0<1e4)pb.push(b);
+      }
+    }
     else if(f===OPS.paintImageXObject||f===OPS.paintInlineImageXObject||f===OPS.paintImageMaskXObject||f===OPS.paintJpegXObject){
       const xs=[],ys=[];for(const [u,v] of [[0,0],[1,0],[0,1],[1,1]]){xs.push(ctm[0]*u+ctm[2]*v+ctm[4]);ys.push(ctm[1]*u+ctm[3]*v+ctm[5]);}
       const bx={x0:Math.min(...xs),x1:Math.max(...xs),y0:Math.min(...ys),y1:Math.max(...ys)};
@@ -51,6 +64,28 @@ async function pageImages(page,pdfjs,ops){
       if(boxes.some(o=>Math.abs(o.x0-bx.x0)<2&&Math.abs(o.y1-bx.y1)<2&&Math.abs(o.x1-bx.x1)<2))continue;
       boxes.push(bx);
     }
+  }
+  /* vector figures: cluster nearby drawn paths that look like a chart or diagram, not a table rule */
+  const clusters=[];
+  for(const b of pb){
+    let c=clusters.find(c=>b.x0<=c.x1+8&&b.x1>=c.x0-8&&b.y0<=c.y1+8&&b.y1>=c.y0-8);
+    if(c){c.x0=Math.min(c.x0,b.x0);c.x1=Math.max(c.x1,b.x1);c.y0=Math.min(c.y0,b.y0);c.y1=Math.max(c.y1,b.y1);c.n++;c.thin+=b.thin;}
+    else clusters.push({...b});
+  }
+  for(let k=0;k<3;k++)for(let a=0;a<clusters.length;a++)for(let b=a+1;b<clusters.length;b++){const p=clusters[a],q=clusters[b];if(p&&q&&q.x0<=p.x1+8&&q.x1>=p.x0-8&&q.y0<=p.y1+8&&q.y1>=p.y0-8){p.x0=Math.min(p.x0,q.x0);p.x1=Math.max(p.x1,q.x1);p.y0=Math.min(p.y0,q.y0);p.y1=Math.max(p.y1,q.y1);p.n+=q.n;p.thin+=q.thin;clusters.splice(b,1);b--;}}
+  for(const c of clusters){
+    const w=c.x1-c.x0,h=c.y1-c.y0;
+    if(c.n<15||w<60||h<50||w*h>0.7*vp1.width*vp1.height||c.thin/c.n>0.8)continue;
+    if(boxes.some(o=>o.x0<=c.x0+4&&o.x1>=c.x1-4&&o.y0<=c.y0+4&&o.y1>=c.y1-4))continue;
+    boxes.push({x0:c.x0,x1:c.x1,y0:c.y0,y1:c.y1,vec:true});
+  }
+  for(const bx of boxes){ if(!bx.vec)continue;      /* pull in axis labels and titles that sit just outside the drawn paths */
+    for(let k=0;k<3;k++)for(const l of lines||[]){
+      if(l.text.length>24)continue;
+      const lx1=l.endX||l.x+l.text.length*l.h*0.5;
+      if(l.x>=bx.x0-40&&lx1<=bx.x1+40&&l.y>=bx.y0-22&&l.y<=bx.y1+22){bx.x0=Math.min(bx.x0,l.x);bx.x1=Math.max(bx.x1,lx1);bx.y0=Math.min(bx.y0,l.y-l.h*0.3);bx.y1=Math.max(bx.y1,l.y+l.h);}
+    }
+    bx.x0=Math.max(0,bx.x0-2);bx.y0=Math.max(0,bx.y0-2);bx.x1=Math.min(vp1.width,bx.x1+2);bx.y1=Math.min(vp1.height,bx.y1+2);
   }
   if(!boxes.length)return [];
   const sc=Math.min(2.5,1800/vp1.width),vp=page.getViewport({scale:sc});
@@ -65,7 +100,7 @@ async function pageImages(page,pdfjs,ops){
     if(w<8||h<8)continue;
     const c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(cv,x,y,w,h,0,0,w,h);
     const blob=await new Promise(r=>c.toBlob(r,'image/png'));
-    out.push({img:new Uint8Array(await blob.arrayBuffer()),url:URL.createObjectURL(blob),pw:bx.x1-bx.x0,ph:bx.y1-bx.y0,x:bx.x0,x1:bx.x1,y:bx.y1,text:''});
+    out.push({img:new Uint8Array(await blob.arrayBuffer()),url:URL.createObjectURL(blob),pw:bx.x1-bx.x0,ph:bx.y1-bx.y0,x:bx.x0,x1:bx.x1,y:bx.y1,y0:bx.y0,vec:!!bx.vec,text:''});
   }
   return out;
 }
@@ -99,9 +134,11 @@ async function extractBlocks(pdf, progress, onPage){
     }
     if(cur)lines.push(cur);
     const fin=lines.map(l=>{const r=l.runs.map(o=>({...o}));if(r.length){r[0].t=r[0].t.replace(/^\s+/,'');r[r.length-1].t=r[r.length-1].t.replace(/\s+$/,'');}return {runs:r.filter(o=>o.t),x:l.x,y:l.y,h:l.h,endX:l.endX,text:r.map(o=>o.t).join('').trim()};}).filter(l=>l.text);
-    pages.push(fin);
     let imgs=[];
-    if(ops){try{imgs=await pageImages(page,pdfjs,ops);}catch(e){imgs=[];}}
+    if(ops){try{imgs=await pageImages(page,pdfjs,ops,fin);}catch(e){imgs=[];}}
+    const vf=imgs.filter(m=>m.vec);
+    if(vf.length){for(let q=fin.length-1;q>=0;q--){const l=fin[q];if(vf.some(m=>l.x>=m.x-2&&l.x<=m.x1+2&&l.y>=m.y0-2&&l.y<=m.y+2))fin.splice(q,1);}}
+    pages.push(fin);
     pageImgs.push(imgs);
     if(onPage)await onPage(p,pdf.numPages,page,pages[pages.length-1],imgs);
   }
@@ -250,9 +287,9 @@ async function buildDocx(pages,body){
 }
 window.__mkDocx=buildDocx;
 
-const NOTE='<p class="hint">Honest limits: this rebuilds the text (paragraphs and headings). Images, tables, columns, fonts and exact layout are not kept. Scanned PDFs (pictures of pages) have no text to extract and need OCR, which this tool does not do.</p>';
+const NOTE='<p class="hint">Honest limits: this keeps text, headings, bullet lists, bold/italic, embedded pictures, charts drawn as vector graphics, and tables found by spacing. Exact layout, columns, fonts, equations, merged cells and borderless irregular tables are not kept. Scanned PDFs (pictures of pages) have no text to extract and need OCR, which this tool does not do.</p>';
 
-def({id:'pdf-to-word',cat:FILES,name:'PDF to Word Converter',desc:'Convert a PDF to an editable Word (.docx) file. Text and headings are kept; runs on your device.',
+def({id:'pdf-to-word',cat:FILES,name:'PDF to Word Converter',desc:'Convert a PDF to an editable Word (.docx) file. Text, headings, lists, bold/italic, pictures, charts and simple tables are kept; runs on your device.',
 mount(el){
   dropUI(el,'Drop a PDF here or click to choose','application/pdf',false,async(files,w)=>{
     const f=files[0];if(!f)return;
