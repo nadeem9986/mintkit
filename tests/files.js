@@ -1,0 +1,23 @@
+// Real-file smoke tests for image / PDF / ZIP tools. Run: node tests/cdp.js tests/files.js
+// Needs test PDFs served from the repo root (_t_real1.pdf, memo.pdf), not committed.
+module.exports = async (ev) => {
+  await ev(`(async()=>{window.__blobs=[];const o=URL.createObjectURL.bind(URL);URL.createObjectURL=b=>{window.__blobs.push(b);return o(b)};HTMLAnchorElement.prototype.click=function(){window.__dl=this.download};
+    window.__mount=id=>{const t=MK.TOOLS.find(x=>x.id===id);const el=document.createElement('div');el.id='w'+Math.random().toString(36).slice(2);document.body.appendChild(el);t.mount(el);return el};
+    window.__feed=(el,files)=>{const dt=new DataTransfer();files.forEach(f=>dt.items.add(f));const i=el.querySelector('input[type=file]');i.files=dt.files;i.dispatchEvent(new Event('change',{bubbles:true}))};
+    window.__get=async(u,n,t)=>new File([await (await fetch(u)).blob()],n,{type:t});
+    window.__png=async(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');const g=x.createLinearGradient(0,0,w,h);g.addColorStop(0,'#f00');g.addColorStop(1,'#00f');x.fillStyle=g;x.fillRect(0,0,w,h);x.fillStyle='#fff';x.fillRect(w/4,h/4,w/2,h/2);return new File([await new Promise(r=>c.toBlob(r,'image/png'))],'p.png',{type:'image/png'})};
+    window.__wait=ms=>new Promise(r=>setTimeout(r,ms));
+    window.__txt=el=>el.innerText.replace(/\\s+/g,' ').slice(0,260);1})()`);
+  const T = async (name, code) => console.log(name.padEnd(18), '=>', await ev(`(async()=>{try{${code}}catch(e){return 'EXC '+e}})()`));
+  await T('image-compressor', `const el=__mount('image-compressor');__feed(el,[await __png(2000,1500)]);await __wait(1500);return __txt(el)`);
+  await T('image-converter', `const el=__mount('image-converter');__feed(el,[await __png(800,600)]);await __wait(1500);return __txt(el)+' | buttons: '+[...el.querySelectorAll('button')].map(b=>b.textContent).join(',')`);
+  await T('image-resizer', `const el=__mount('image-resizer');__feed(el,[await __png(800,600)]);await __wait(1500);return __txt(el)+' | inputs: '+[...el.querySelectorAll('input')].map(i=>i.id+'='+i.value).join(',')`);
+  await T('image-cropper', `const el=__mount('image-cropper');__feed(el,[await __png(800,600)]);await __wait(1500);return __txt(el)`);
+  await T('merge-pdf', `const el=__mount('merge-pdf');__feed(el,[await __get('/memo.pdf','a.pdf','application/pdf'),await __get('/memo.pdf','b.pdf','application/pdf')]);await __wait(1500);const b=[...el.querySelectorAll('button')].find(b=>/Merge/i.test(b.textContent));if(b)b.click();await __wait(2500);const bl=__blobs[__blobs.length-1];let pages='?';if(bl){const d=await PDFLib.PDFDocument.load(await bl.arrayBuffer());pages=d.getPageCount()}return __txt(el)+' | merged pages='+pages+' size='+(bl&&bl.size)`);
+  await T('images-to-pdf', `const el=__mount('images-to-pdf');__feed(el,[await __png(800,600),await __png(600,800)]);await __wait(1500);const b=[...el.querySelectorAll('button')].find(b=>/Create|Make|Convert|PDF/i.test(b.textContent));if(b)b.click();await __wait(2500);const bl=__blobs[__blobs.length-1];let pages='?';if(bl){const d=await PDFLib.PDFDocument.load(await bl.arrayBuffer());pages=d.getPageCount()}return __txt(el)+' | pages='+pages`);
+  await T('zip-creator', `const el=__mount('zip-creator');__feed(el,[new File(['hello'],'a.txt'),new File(['world'],'b.txt')]);await __wait(1000);const b=[...el.querySelectorAll('button')].find(b=>/ZIP|Download|Create/i.test(b.textContent));if(b)b.click();await __wait(1500);const bl=__blobs[__blobs.length-1];let names='?';if(bl){const z=await JSZip.loadAsync(await bl.arrayBuffer());names=Object.keys(z.files).join(',')}return __txt(el)+' | zip='+names`);
+  await T('file-inspector', `const el=__mount('file-inspector');__feed(el,[await __get('/memo.pdf','memo.pdf','application/pdf')]);await __wait(1500);return __txt(el)`);
+  await T('zip-extractor', `const z=new JSZip();z.file('x.txt','hi');const blob=await z.generateAsync({type:'blob'});const id=MK.TOOLS.find(t=>/zip/i.test(t.id)&&/extract|unzip/i.test(t.id+t.name));const el=__mount(id.id);__feed(el,[new File([blob],'t.zip')]);await __wait(1500);return id.id+' '+__txt(el)`);
+  await T('split-pdf', `const id=MK.TOOLS.find(t=>/split/i.test(t.id));const el=__mount(id.id);__feed(el,[await __get('/memo.pdf','memo.pdf','application/pdf')]);await __wait(1500);return id.id+' '+__txt(el)`);
+  await T('pdf-to-word live', `const el=__mount('pdf-to-word');__feed(el,[await __get('/_t_real1.pdf','r.pdf','application/pdf')]);for(let i=0;i<80;i++){await __wait(500);if(/Download|\\.docx/i.test(el.innerText)&&!/Converting|Reading/i.test(el.innerText))break}return __txt(el)`);
+};
