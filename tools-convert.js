@@ -26,7 +26,7 @@ async function openPdf(f,onPwd){
 }
 
 /* ---------- PDF text -> structured blocks ---------- */
-async function extractBlocks(pdf, progress){
+async function extractBlocks(pdf, progress, onPage){
   const pages=[];
   for(let p=1;p<=pdf.numPages;p++){
     progress&&progress(p,pdf.numPages);
@@ -46,6 +46,7 @@ async function extractBlocks(pdf, progress){
     }
     if(cur)lines.push(cur);
     pages.push(lines.map(l=>({...l,text:l.text.trim()})).filter(l=>l.text.trim()));
+    if(onPage)await onPage(p,pdf.numPages,page,pages[pages.length-1]);
   }
   // body font size = most common (weighted by chars)
   const hist={};pages.forEach(L=>L.forEach(l=>{const k=Math.round(l.h);hist[k]=(hist[k]||0)+l.text.length;}));
@@ -64,6 +65,58 @@ async function extractBlocks(pdf, progress){
     out.push(blocks);
   });
   return {pages:out,body};
+}
+
+/* ---------- live conversion preview ---------- */
+function pvUI(w,opts){
+  opts=opts||{};
+  const box=MK.h('<div class="mkpv"><div class="mkpv-bar"><i></i></div><p class="hint mkpv-step">Starting\u2026</p>'+
+    '<div class="mkpv-grid"><div class="mkpv-card"><div class="mkpv-cap">PDF page <b class="pvn">\u2013</b></div><div class="mkpv-src"><canvas></canvas></div></div>'+
+    '<div class="mkpv-card"><div class="mkpv-cap">'+(opts.target||'Word document')+' <span class="hint pvs"></span></div><div class="mkpv-doc"></div></div></div></div>');
+  w.appendChild(box);
+  const bar=box.querySelector('.mkpv-bar i'),step=box.querySelector('.mkpv-step'),cv=box.querySelector('canvas'),doc=box.querySelector('.mkpv-doc'),pvn=box.querySelector('.pvn'),pvs=box.querySelector('.pvs');
+  const set=(pct,txt)=>{bar.style.width=pct+'%';if(txt)step.textContent=txt;};
+  const raf=()=>new Promise(r=>requestAnimationFrame(()=>r()));
+  return {
+    set,
+    async page(p,n,page,lines){
+      set(Math.round(p/n*60),'Reading page '+p+' of '+n+'\u2026');
+      pvn.textContent=p+' / '+n;
+      try{
+        const vp0=page.getViewport({scale:1}),sc=Math.min(1.2,240/vp0.width),vp=page.getViewport({scale:sc});
+        cv.width=Math.ceil(vp.width);cv.height=Math.ceil(vp.height);
+        const cx=cv.getContext('2d');cx.fillStyle='#fff';cx.fillRect(0,0,cv.width,cv.height);
+        await page.render({canvasContext:cx,canvas:cv,viewport:vp}).promise;
+      }catch(e){}
+      const sec=document.createElement('div');sec.className='mkpv-pg';
+      sec.innerHTML='<div class="mkpv-pgn">Page '+p+'</div>';
+      doc.appendChild(sec);
+      for(const l of lines.slice(0,40)){
+        const d=document.createElement('div');d.className='mkpv-raw';d.textContent=l.text.replace(/\t/g,'    ');sec.appendChild(d);
+      }
+      if(lines.length>40){const d=document.createElement('div');d.className='hint';d.textContent='\u2026 '+(lines.length-40)+' more lines';sec.appendChild(d);}
+      doc.scrollTop=doc.scrollHeight;
+      await raf();
+    },
+    async final(pages,body,text){
+      set(70,'Building paragraphs and headings\u2026');
+      doc.innerHTML='';pvs.textContent='';
+      let shown=0;
+      for(let pi=0;pi<pages.length;pi++){
+        const sec=document.createElement('div');sec.className='mkpv-pg';
+        sec.innerHTML='<div class="mkpv-pgn">Page '+(pi+1)+'</div>';
+        for(const k of pages[pi]){
+          const e=document.createElement(text?'p':(k.heading?(k.size>body*1.5?'h3':'h4'):'p'));
+          e.className=k.heading&&!text?'mkpv-h':'mkpv-p';e.textContent=k.text.replace(/\t/g,'    ');sec.appendChild(e);
+        }
+        doc.appendChild(sec);shown++;
+        set(70+Math.round((pi+1)/pages.length*25),'Building page '+(pi+1)+' of '+pages.length+'\u2026');
+        if(pi<8||pi%5===0){doc.scrollTop=doc.scrollHeight;await raf();}
+      }
+      doc.scrollTop=0;
+    },
+    done(txt){set(100,txt);box.classList.add('done');}
+  };
 }
 window.__mkExtract=extractBlocks;
 
@@ -98,10 +151,14 @@ mount(el){
     w.innerHTML='<div class="panel"><b>'+esc(f.name)+'</b> <span class="hint">'+fmt(f.size)+'</span><p class="hint" id="m">Reading\u2026</p></div>'+NOTE;
     try{
       const pdf=await openPdf(f);
-      const {pages,body}=await extractBlocks(pdf,(p,n)=>{$$(w,'#m').textContent='Reading page '+p+' of '+n+'\u2026';});
+      const pv=pvUI(w,{target:'Word document'});
+      const {pages,body}=await extractBlocks(pdf,(p,n)=>{$$(w,'#m').textContent='Reading page '+p+' of '+n+'\u2026';},(p,n,page,lines)=>pv.page(p,n,page,lines));
       const chars=pages.reduce((a,b)=>a+b.reduce((c,k)=>c+k.text.length,0),0);
-      if(chars<20){$$(w,'#m').innerHTML='<span class="err">No selectable text found. This looks like a scanned PDF, which needs OCR. Nothing was converted.</span>';return;}
+      if(chars<20){$$(w,'#m').innerHTML='<span class="err">No selectable text found. This looks like a scanned PDF, which needs OCR. Nothing was converted.</span>';pv.set(100,'No text found');return;}
+      await pv.final(pages,body,false);
+      pv.set(97,'Writing the .docx file\u2026');
       const blob=await buildDocx(pages,body);
+      pv.done('Done. The preview shows exactly the text that went into the file.');
       $$(w,'#m').innerHTML='Done: '+pdf.numPages+' page(s), '+chars.toLocaleString()+' characters. <button class="btn sm" id="dl">Download .docx</button>';
       $$(w,'#dl').onclick=()=>download(base(f)+'.docx',blob);
     }catch(e){$$(w,'#m').innerHTML='<span class="err">Could not read this PDF: '+esc(e.message||e)+'</span>';}
