@@ -244,3 +244,4 @@ canvas.preview,img.preview{max-width:100%;border-radius:10px;border:1px solid va
 h3.mkpv-h{font-size:17px}h4.mkpv-h{font-size:14.5px}
 @keyframes pvin{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
 @media(max-width:640px){.mkpv-grid{grid-template-columns:92px minmax(0,1fr);gap:8px}.mkpv-card{padding:6px}.mkpv-doc{max-height:300px;font-size:12.5px}.mkpv-cap{font-size:11px}}
+.mkpv-img{display:block;max-width:100%;max-height:160px;margin:6px 0;border:1px solid #ddd}.mkpv-tbl{border-collapse:collapse;margin:6px 0;font-size:12px}.mkpv-tbl td{border:1px solid #bbb;padding:2px 6px}
