@@ -191,6 +191,7 @@ canvas.preview,img.preview{max-width:100%;border-radius:10px;border:1px solid va
 .foot a{margin-left:auto;color:var(--acc-ink)}
 
 /* palette */
+.palette-overlay[hidden]{display:none}
 .palette-overlay{
   position:fixed;inset:0;background:rgba(15,17,13,.45);backdrop-filter:blur(3px);
   z-index:100;display:flex;justify-content:center;padding:12vh 18px 0;
