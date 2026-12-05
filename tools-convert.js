@@ -36,14 +36,16 @@ const mulM=(m,n)=>[m[0]*n[0]+m[2]*n[1],m[1]*n[0]+m[3]*n[1],m[0]*n[2]+m[2]*n[3],m
 /* find raster images on a page and crop them from a rendering of the page */
 async function pageImages(page,pdfjs,ops,lines){
   const OPS=pdfjs.OPS,fn=ops.fnArray,args=ops.argsArray,vp1=page.getViewport({scale:1});
-  const boxes=[],pb=[];let ctm=[1,0,0,1,0,0];const st=[];
+  const boxes=[],pb=[];let ctm=[1,0,0,1,0,0],clip=null,lastP=null,pendClip=false;const st=[];
   for(let i=0;i<fn.length;i++){
     const f=fn[i];
-    if(f===OPS.save)st.push(ctm.slice());
-    else if(f===OPS.restore){if(st.length)ctm=st.pop();}
+    if(f===OPS.save)st.push([ctm.slice(),clip]);
+    else if(f===OPS.restore){if(st.length)[ctm,clip]=st.pop();}
+    else if(f===OPS.clip||f===OPS.eoClip)pendClip=true;   /* in pdf.js the clip op comes before its path */
+    else if(false){if(lastP)clip=clip?{x0:Math.max(clip.x0,lastP.x0),x1:Math.min(clip.x1,lastP.x1),y0:Math.max(clip.y0,lastP.y0),y1:Math.min(clip.y1,lastP.y1)}:{x0:lastP.x0,x1:lastP.x1,y0:lastP.y0,y1:lastP.y1};}
     else if(f===OPS.transform)ctm=mulM(ctm,args[i]);
-    else if(f===OPS.paintFormXObjectBegin){st.push(ctm.slice());if(args[i]&&args[i][0])ctm=mulM(ctm,args[i][0]);}
-    else if(f===OPS.paintFormXObjectEnd){if(st.length)ctm=st.pop();}
+    else if(f===OPS.paintFormXObjectBegin){st.push([ctm.slice(),clip]);if(args[i]&&args[i][0])ctm=mulM(ctm,args[i][0]);}
+    else if(f===OPS.paintFormXObjectEnd){if(st.length)[ctm,clip]=st.pop();}
     else if(f===OPS.constructPath){
       const mm=args[i]&&args[i][2];
       if(mm&&mm[0]!==undefined&&isFinite(mm[0])&&isFinite(mm[2])){
@@ -51,6 +53,8 @@ async function pageImages(page,pdfjs,ops,lines){
         for(const u of xs)for(const v of ys){X.push(ctm[0]*u+ctm[2]*v+ctm[4]);Y.push(ctm[1]*u+ctm[3]*v+ctm[5]);}
         const b={x0:Math.min(...X),x1:Math.max(...X),y0:Math.min(...Y),y1:Math.max(...Y),n:1};
         b.thin=(b.x1-b.x0<1.5||b.y1-b.y0<1.5)?1:0;
+        lastP=b;
+        if(pendClip){pendClip=false;clip=clip?{x0:Math.max(clip.x0,b.x0),x1:Math.min(clip.x1,b.x1),y0:Math.max(clip.y0,b.y0),y1:Math.min(clip.y1,b.y1)}:{x0:b.x0,x1:b.x1,y0:b.y0,y1:b.y1};}
         if((b.x1-b.x0)*(b.y1-b.y0)>0.6*vp1.width*vp1.height)continue;   /* page background */
         if(b.x1>-1e4&&b.x0<1e4)pb.push(b);
       }
@@ -58,11 +62,16 @@ async function pageImages(page,pdfjs,ops,lines){
     else if(f===OPS.paintImageXObject||f===OPS.paintInlineImageXObject||f===OPS.paintImageMaskXObject||f===OPS.paintJpegXObject){
       const xs=[],ys=[];for(const [u,v] of [[0,0],[1,0],[0,1],[1,1]]){xs.push(ctm[0]*u+ctm[2]*v+ctm[4]);ys.push(ctm[1]*u+ctm[3]*v+ctm[5]);}
       const bx={x0:Math.min(...xs),x1:Math.max(...xs),y0:Math.min(...ys),y1:Math.max(...ys)};
-      const w=bx.x1-bx.x0,h=bx.y1-bx.y0;
+      let w=bx.x1-bx.x0,h=bx.y1-bx.y0;
+      if(clip){   /* pictures hidden or trimmed by a clip path: skip the hidden ones, crop the trimmed ones */
+        const ix0=Math.max(bx.x0,clip.x0),ix1=Math.min(bx.x1,clip.x1),iy0=Math.max(bx.y0,clip.y0),iy1=Math.min(bx.y1,clip.y1);
+        if(ix1-ix0<4||iy1-iy0<4||(ix1-ix0)*(iy1-iy0)<0.05*w*h)continue;
+        if((ix1-ix0)*(iy1-iy0)<0.97*w*h){bx.x0=ix0;bx.x1=ix1;bx.y0=iy0;bx.y1=iy1;bx.cut=true;w=ix1-ix0;h=iy1-iy0;}
+      }
       if(w<24||h<24)continue;
       if(w*h>0.85*vp1.width*vp1.height)continue;               /* full-page background or scan */
       if(boxes.some(o=>Math.abs(o.x0-bx.x0)<2&&Math.abs(o.y1-bx.y1)<2&&Math.abs(o.x1-bx.x1)<2))continue;
-      if(f===OPS.paintImageXObject&&typeof args[i][0]==='string'&&Math.abs(ctm[1])<1e-3&&Math.abs(ctm[2])<1e-3&&ctm[0]>0&&ctm[3]>0)bx.name=args[i][0];
+      if(f===OPS.paintImageXObject&&typeof args[i][0]==='string'&&Math.abs(ctm[1])<1e-3&&Math.abs(ctm[2])<1e-3&&ctm[0]>0&&ctm[3]>0&&!bx.cut)bx.name=args[i][0];
       boxes.push(bx);
     }
   }
@@ -120,6 +129,9 @@ async function pageImages(page,pdfjs,ops,lines){
   const out=[];
   for(const bx of boxes){
     let c=null;try{c=raw(bx);}catch(e){c=null;}
+    if(c){   /* a picture whose pixels are all transparent is invisible on the page: leave it out */
+      try{const t=document.createElement('canvas');t.width=Math.min(64,c.width);t.height=Math.min(64,c.height);const g=t.getContext('2d');g.drawImage(c,0,0,t.width,t.height);const d=g.getImageData(0,0,t.width,t.height).data;let mx=0;for(let k=3;k<d.length;k+=4)if(d[k]>mx)mx=d[k];if(mx<8)continue;}catch(e){}
+    }
     if(!c)c=await crop(bx);
     if(!c)continue;
     const blob=await new Promise(r=>c.toBlob(r,'image/png'));
@@ -172,6 +184,7 @@ async function extractBlocks(pdf, progress, onPage){
     const tc={},ic={};
     pages.forEach((L,pi)=>{new Set(L.map(tk)).forEach(k=>tc[k]=(tc[k]||0)+1);new Set(pageImgs[pi].map(ik)).forEach(k=>ic[k]=(ic[k]||0)+1);});
     let hp=0,hb=-1;pages.forEach((L,pi)=>{const c=L.filter(l=>tc[tk(l)]>=need).length+pageImgs[pi].filter(m=>ic[ik(m)]>=need).length;if(c>hb){hb=c;hp=pi;}});hf.h=pageH[hp];
+    hf.first=pageImgs[0].some(m=>m.y>pageH[0]*0.8)&&!pageImgs[0].some(m=>ic[ik(m)]>=need);/* cover page has its own pictures at the top and no running header */
     pages.forEach((L,pi)=>{for(let q=L.length-1;q>=0;q--)if(tc[tk(L[q])]>=need){if(pi===hp)hf.lines.push(L[q]);L.splice(q,1);}
       if(pi===hp)hf.imgs=pageImgs[pi].filter(m=>ic[ik(m)]>=need);
       pageImgs[pi]=pageImgs[pi].filter(m=>ic[ik(m)]<need);});
@@ -209,9 +222,9 @@ async function extractBlocks(pdf, progress, onPage){
       prev=l;
     }
     /* place images in reading order: after the last text block above them in the same column */
-    for(const im of pageImgs[pi].slice().sort((a,b)=>b.y-a.y)){
+    for(const im of pageImgs[pi].slice().sort((a,b)=>Math.abs(a.y-b.y)<4?a.x-b.x:b.y-a.y)){
       let at=-1;
-      blocks.forEach((k,bi)=>{if(!k.img&&k.y>=im.y-2&&k.x>=im.x-20&&k.x<=im.x1)at=bi;});
+      blocks.forEach((k,bi)=>{if(k.img?k.y>=im.y-4:(k.y>=im.y-2&&k.x>=im.x-20&&k.x<=im.x1))at=bi;});
       blocks.splice(at+1,0,{img:im.img,url:im.url,pw:im.pw,ph:im.ph,text:'',x:im.x,y:im.y,y0:im.y0});
     }
     for(let q=blocks.length-1;q>0;q--){const a=blocks[q-1],b=blocks[q];if(a.img&&b.img&&Math.abs((a.y+a.y0)/2-(b.y+b.y0)/2)<Math.max(a.ph,b.ph)/2){(a.more=a.more||[]).push(b,...(b.more||[]));blocks.splice(q,1);}}
@@ -286,7 +299,7 @@ async function buildDocx(pages,body,hf){
   z.file('[Content_Types].xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>');
   z.file('_rels/.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
   z.file('word/_rels/document.xml.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
-  z.file('word/styles.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="264" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="200" w:after="100"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/></w:rPr></w:style></w:styles>');
+  z.file('word/styles.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="100" w:line="250" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="200" w:after="100"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/></w:rPr></w:style></w:styles>');
   const xs0=[];pages.forEach(p=>p.forEach(k=>{if(!k.img&&!k.table&&!k.bullet&&k.x>20)xs0.push(Math.round(k.x));}));const marginX=xs0.length?xs0.sort((p,q)=>p-q)[Math.floor(xs0.length*0.05)]:56;
   let b='',nImg=0;const rels=[];
   let curSz=0;const rpr=r=>(r.b||r.i||curSz?'<w:rPr>'+(r.b?'<w:b/>':'')+(r.i?'<w:i/>':'')+(curSz?'<w:sz w:val="'+curSz+'"/><w:szCs w:val="'+curSz+'"/>':'')+'</w:rPr>':'');
@@ -345,14 +358,14 @@ async function buildDocx(pages,body,hf){
     const top=m=>m.y>hf.h/2;
     const hn=part('header','hdr',hf.lines.filter(top),hf.imgs.filter(top)),fn=part('footer','ftr',hf.lines.filter(l=>!top(l)),hf.imgs.filter(m=>!top(m)));
     let ct='',dr='';
-    if(hn){ct+='<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>';dr+='<Relationship Id="rIdHdr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>';sect+='<w:headerReference w:type="default" r:id="rIdHdr"/>';}
-    if(fn){ct+='<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>';dr+='<Relationship Id="rIdFtr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>';sect+='<w:footerReference w:type="default" r:id="rIdFtr"/>';}
+    if(hn){ct+='<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>';dr+='<Relationship Id="rIdHdr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>';sect+='<w:headerReference w:type="default" r:id="rIdHdr"/>';if(hf.first){z.file('word/header2.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr '+NS+'><w:p/></w:hdr>');ct+='<Override PartName="/word/header2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>';dr+='<Relationship Id="rIdHdr2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/>';sect+='<w:headerReference w:type="first" r:id="rIdHdr2"/>';}}
+    if(fn){ct+='<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>';dr+='<Relationship Id="rIdFtr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>';sect+='<w:footerReference w:type="default" r:id="rIdFtr"/>'+(hf.first?'<w:footerReference w:type="first" r:id="rIdFtr"/>':'');}
     rels.push(dr);
     const ctx=await z.file('[Content_Types].xml').async('string');z.file('[Content_Types].xml',ctx.replace('</Types>',ct+'</Types>'));
   }
   if(rels.length)z.file('word/_rels/document.xml.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'+rels.join('')+'</Relationships>');
   if(!b)b='<w:p/>';
-  z.file('word/document.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>'+b+'<w:sectPr>'+sect+'<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="'+(hf&&hf.imgs.some(m=>m.y>hf.h/2)?1700:1134)+'" w:right="1134" w:bottom="1134" w:left="1134" w:header="400" w:footer="500" w:gutter="0"/></w:sectPr></w:body></w:document>');
+  z.file('word/document.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>'+b+'<w:sectPr>'+sect+'<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="'+(hf&&hf.imgs.some(m=>m.y>hf.h/2)?1500:1134)+'" w:right="1134" w:bottom="1134" w:left="1134" w:header="400" w:footer="500" w:gutter="0"/>'+(hf&&hf.first&&hf.imgs.some(m=>m.y>hf.h/2)?'<w:titlePg/>':'')+'</w:sectPr></w:body></w:document>');
   return z.generateAsync({type:'blob',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
 }
 window.__mkDocx=buildDocx;
