@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>mintkit</title></head>
+<body><script>
+// GitHub Pages SPA redirect: keep the path, load the app.
+var p = location.pathname, base = '/';
+var m = p.match(/^(\/[^/]+\/)/);
+if (m && p.indexOf('/mintkit/') === 0) base = '/mintkit/';
+sessionStorage.setItem('mk-redirect', p.slice(base.length) + location.search + location.hash);
+location.replace(base);
+</script></body></html>
