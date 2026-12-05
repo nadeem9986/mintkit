@@ -29,6 +29,9 @@ module.exports = async (ev) => {
   if (r === '0,109200,312000') pass++; else { fail++; console.log('FAIL tax new', r); }
   const z = await ev(`new Date(__mkTz.zonedToUtc(2026,12,5,10,0,'Asia/Kolkata')).toISOString()`);
   if (z === '2026-12-05T04:30:00.000Z') pass++; else { fail++; console.log('FAIL tz', z); }
+  const pw = await ev(`[__mkPw('password'),__mkPw('P@ssw0rd!'),__mkPw('aaaaaaaa'),__mkPw('correct horse battery staple'),__mkPw('Zq7#mL9$vP2x@Kd8')].map(Math.round).join()`);
+  const [p1, p2, p3, p4, p5] = pw.split(',').map(Number);
+  if (p1 <= 15 && p2 <= 25 && p3 <= 15 && p4 >= 40 && p4 < 80 && p5 >= 80) pass++; else { fail++; console.log('FAIL password strength', pw); }
   console.log(`accuracy: ${pass} passed, ${fail} failed`);
   if (fail) process.exitCode = 1;
 };
