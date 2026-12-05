@@ -18,11 +18,13 @@ module.exports=async(ev,sleep,logs,send)=>{
   return 1})()`);
  const ids=JSON.parse(await ev(`JSON.stringify(MK.TOOLS.map(t=>t.id))`));
  const res={};const rec=(n,ok,msg)=>{(res[n]=res[n]||{pass:0,fail:0,msgs:[]});ok?res[n].pass++:(res[n].fail++,res[n].msgs.push(msg));};
- const T=async(n,code,expect)=>{try{const r=await ev(`(async()=>{try{${code}}catch(e){return 'EXC '+e.message}})()`);rec(n,!/^(EXC|ERR)/.test(String(r))&&expect(r),String(r).slice(0,160));}catch(e){rec(n,false,String(e).slice(0,160));}};
+ const ONLY=process.env.ONLY?new RegExp(process.env.ONLY):null;
+ const T=async(n,code,expect)=>{if(ONLY&&!ONLY.test(n))return;try{const r=await ev(`(async()=>{try{${code}}catch(e){return 'EXC '+e.message}})()`);rec(n,!/^(EXC|ERR)/.test(String(r))&&expect(r),String(r).slice(0,160));}catch(e){rec(n,false,String(e).slice(0,160));}};
  for(let run=1;run<=RUNS;run++){
   console.log('--- run',run,'of',RUNS);
   // 1) every tool mounts, renders something, fits the phone width, throws nothing
   for(const id of ids){
+   if(ONLY&&!ONLY.test('mount:'+id))continue;
    const before=logs.length;
    await T('mount:'+id,`const el=__m(id_);await __w(120);const sw=document.documentElement.scrollWidth,ov=[...el.querySelectorAll('*')].filter(n=>n.getBoundingClientRect().right>innerWidth+1&&getComputedStyle(n).position!=='fixed'&&!n.closest('pre,textarea,table,canvas,.mkpv,.tbl-wrap,[style*="overflow"]')).length;return JSON.stringify({len:el.innerText.length,ctl:!!el.querySelector('input,textarea,select,button,canvas'),sw,iw:innerWidth,ov})`.replace('id_',JSON.stringify(id)),r=>{const j=JSON.parse(r);return (j.len>10||j.ctl)&&j.sw<=j.iw+1&&j.ov<=2;});
    if(logs.length>before)rec('mount:'+id,false,'console: '+logs.slice(before).join(' ').slice(0,150));
@@ -35,7 +37,7 @@ module.exports=async(ev,sleep,logs,send)=>{
   for(const kind of ['touch','mouse']){
    await ev(`(async()=>{const el=__m('image-cropper');__feed(el,[new File([await __png(400,300)],'a.png',{type:'image/png'})]);await __w(600);window.__cvr=el.querySelector('#cr-cv').getBoundingClientRect().toJSON();el.querySelector('#cr-cv').scrollIntoView({behavior:'instant',block:'center'});await __w(700);window.__cvr=el.querySelector('#cr-cv').getBoundingClientRect().toJSON();return 1})()`);
    const R=JSON.parse(await ev(`JSON.stringify(window.__cvr)`));const x0=R.x+R.width*0.25,y0=R.y+R.height*0.25,x1=R.x+R.width*0.75,y1=R.y+R.height*0.75;
-   if(kind==='touch'){await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:x0,y:y0}]});for(let k=1;k<=6;k++){await send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x0+(x1-x0)*k/6,y:y0+(y1-y0)*k/6}]});await sleep(30);}await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});}
+   if(kind==='touch'){await sleep(300);await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:x0,y:y0}]});await sleep(150);for(let k=1;k<=6;k++){await send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x0+(x1-x0)*k/6,y:y0+(y1-y0)*k/6}]});await sleep(30);}await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});}
    else{await send('Input.dispatchMouseEvent',{type:'mousePressed',x:x0,y:y0,button:'left',clickCount:1});for(let k=1;k<=6;k++){await send('Input.dispatchMouseEvent',{type:'mouseMoved',x:x0+(x1-x0)*k/6,y:y0+(y1-y0)*k/6,button:'left'});await sleep(30);}await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:x1,y:y1,button:'left',clickCount:1});}
    await T('image-cropper '+kind+' drag -> about 200x150',`await __w(200);const el=document.querySelector('.__rt');const b=el.querySelector('#cr-dl');if(b.disabled)return 'button still disabled: '+el.querySelector('#cr-info').textContent;b.click();await __w(600);const d=await __dims(__dl.blob);const [w,h]=d.split('x').map(Number);return (Math.abs(w-200)<=12&&Math.abs(h-150)<=12)?'ok':'wrong size '+d`,r=>r==='ok');
   }
