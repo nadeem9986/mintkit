@@ -99,7 +99,7 @@ function imgDrop(el, label, cb){
     img.src=URL.createObjectURL(file);
   }
 }
-function fmtKB(n){return n>1048576?(n/1048576).toFixed(2)+' MB':(n/1024).toFixed(0)+' KB';}
+function fmtKB(n){return n<1024?n+' B':n>1048576?(n/1048576).toFixed(2)+' MB':(n/1024).toFixed(0)+' KB';}
 
 def({id:'image-compressor', cat:'images', name:'Image Compressor', desc:'Shrink JPEG/WebP images with a live quality preview.',
 mount(el){
