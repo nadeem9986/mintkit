@@ -29,7 +29,7 @@ mount(el){
     MK.field('Base64','<textarea class="mono-in" id="b6-b" style="min-height:130px"></textarea>')+'</div>'+
     '<div class="row"><span class="hint" id="b6-err"></span></div></div>';
   const t=el.querySelector('#b6-t'), b=el.querySelector('#b6-b'), err=el.querySelector('#b6-err');
-  t.addEventListener('input',()=>{err.textContent='';b.value=btoa(String.fromCharCode(...new TextEncoder().encode(t.value)));});
+  t.addEventListener('input',()=>{err.textContent='';const u=new TextEncoder().encode(t.value);let bin='';for(let i=0;i<u.length;i+=0x8000)bin+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));b.value=btoa(bin);});
   b.addEventListener('input',()=>{
     try{ t.value=new TextDecoder().decode(Uint8Array.from(atob(b.value.trim()),c=>c.charCodeAt(0))); err.textContent=''; }
     catch(e){ err.textContent=''; err.className='err'; err.textContent='Not valid Base64'; }
