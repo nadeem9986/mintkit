@@ -1,0 +1,223 @@
+/* PDF and Office conversions (batch 6). Everything runs in the browser.
+   Libraries (loaded on demand): pdf.js (Apache-2.0), mammoth (BSD-2-Clause), SheetJS CE (Apache-2.0), pdf-lib, JSZip (MIT). */
+(function(){
+const {def, esc, copy, toast, field, download} = MK;
+const $$ = (el,s)=>el.querySelector(s);
+const FILES='files';
+function loadLib(src){return new Promise((res,rej)=>{if(document.querySelector('script[src="'+src+'"]'))return res();const s=document.createElement('script');s.src=src;s.onload=res;s.onerror=()=>rej(new Error('Could not load '+src));document.head.appendChild(s);});}
+let pdfjsP=null;
+function loadPdfjs(){
+  if(!pdfjsP) pdfjsP=import(new URL('vendor-pdfjs.mjs',document.baseURI).href).then(m=>{m.GlobalWorkerOptions.workerSrc=new URL('vendor-pdfjs-worker.mjs',document.baseURI).href;return m;});
+  return pdfjsP;
+}
+function dropUI(el,label,accept,multi,cb){
+  el.innerHTML='<div class="drop">'+label+'<br><span class="hint">Files stay on this device. Nothing is uploaded.</span><input type="file" accept="'+accept+'" '+(multi?'multiple':'')+' hidden></div><div class="work" style="margin-top:14px"></div>';
+  const d=$$(el,'.drop'),i=$$(el,'input'),w=$$(el,'.work');
+  d.onclick=()=>i.click();d.ondragover=e=>{e.preventDefault();d.classList.add('over');};d.ondragleave=()=>d.classList.remove('over');
+  d.ondrop=e=>{e.preventDefault();d.classList.remove('over');cb([...e.dataTransfer.files],w);};i.onchange=()=>cb([...i.files],w);
+}
+const base=f=>f.name.replace(/\.[^.]+$/,'');
+const fmt=n=>n>1048576?(n/1048576).toFixed(2)+' MB':(n/1024).toFixed(1)+' KB';
+const xml=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'');
+async function openPdf(f,onPwd){
+  const pdfjs=await loadPdfjs();
+  const task=pdfjs.getDocument({data:new Uint8Array(await f.arrayBuffer())});
+  return task.promise;
+}
+
+/* ---------- PDF text -> structured blocks ---------- */
+async function extractBlocks(pdf, progress){
+  const pages=[];
+  for(let p=1;p<=pdf.numPages;p++){
+    progress&&progress(p,pdf.numPages);
+    const page=await pdf.getPage(p),tc=await page.getTextContent();
+    const lines=[];let cur=null;
+    for(const it of tc.items){
+      if(!('str' in it))continue;
+      const h=Math.abs(it.height)||Math.abs(it.transform[3])||10,x=it.transform[4],y=it.transform[5];
+      if(it.str===''){ if(it.hasEOL&&cur){lines.push(cur);cur=null;} continue; }
+      if(cur && Math.abs(y-cur.y)<0.4*Math.max(h,cur.h) && x>=cur.endX-h*0.5){
+        const gap=x-cur.endX; cur.text+=(gap>h*2.2?'\t':gap>h*0.18&&!/\s$/.test(cur.text)&&!/^\s/.test(it.str)?' ':'')+it.str; cur.endX=x+it.width; cur.h=Math.max(cur.h,h);
+      }else{
+        if(cur)lines.push(cur);
+        cur={text:it.str,x,y,h,endX:x+it.width};
+      }
+      if(it.hasEOL){lines.push(cur);cur=null;}
+    }
+    if(cur)lines.push(cur);
+    pages.push(lines.map(l=>({...l,text:l.text.trim()})).filter(l=>l.text.trim()));
+  }
+  // body font size = most common (weighted by chars)
+  const hist={};pages.forEach(L=>L.forEach(l=>{const k=Math.round(l.h);hist[k]=(hist[k]||0)+l.text.length;}));
+  const body=+(Object.entries(hist).sort((a,b)=>b[1]-a[1])[0]||[11])[0]||11;
+  const out=[];
+  pages.forEach((L,pi)=>{
+    const blocks=[];let para=null,prev=null;
+    for(const l of L){
+      const heading=l.h>body*1.22&&l.text.length<140;
+      const bullet=/^([\u2022\u25cf\u25cb\u25e6\u25aa\u25a0\u2013\u2014\u00b7\uf0b7\uf0a7*]|-\s|\d{1,3}[.)]\s|\(?[a-zA-Z]\)\s)/.test(l.text.trim());
+      const newPara=!para||heading||para.heading||bullet||(prev&&(prev.y-l.y>prev.h*1.75||l.y>prev.y+prev.h*0.5));
+      if(newPara){ para={text:l.text,heading:heading,size:l.h}; blocks.push(para); }
+      else{ if(/[A-Za-z]-$/.test(para.text)&&/^[a-z]/.test(l.text))para.text+=l.text; else para.text+=' '+l.text; }
+      prev=l;
+    }
+    out.push(blocks);
+  });
+  return {pages:out,body};
+}
+window.__mkExtract=extractBlocks;
+
+/* ---------- DOCX writer ---------- */
+async function buildDocx(pages,body){
+  await loadLib('vendor-jszip.js');
+  const z=new JSZip();
+  z.file('[Content_Types].xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>');
+  z.file('_rels/.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+  z.file('word/_rels/document.xml.rels','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+  z.file('word/styles.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="264" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="200" w:after="100"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/></w:rPr></w:style></w:styles>');
+  let b='';
+  pages.forEach((blocks,pi)=>{
+    if(pi>0)b+='<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+    blocks.forEach(k=>{
+      const style=k.heading?(k.size>body*1.5?'Heading1':'Heading2'):'';
+      b+='<w:p>'+(style?'<w:pPr><w:pStyle w:val="'+style+'"/></w:pPr>':'')+k.text.split('\t').map(t=>'<w:r><w:t xml:space="preserve">'+xml(t)+'</w:t></w:r>').join('<w:r><w:tab/></w:r>')+'</w:p>';
+    });
+  });
+  if(!b)b='<w:p/>';
+  z.file('word/document.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'+b+'<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>');
+  return z.generateAsync({type:'blob',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
+}
+window.__mkDocx=buildDocx;
+
+const NOTE='<p class="hint">Honest limits: this rebuilds the text (paragraphs and headings). Images, tables, columns, fonts and exact layout are not kept. Scanned PDFs (pictures of pages) have no text to extract and need OCR, which this tool does not do.</p>';
+
+def({id:'pdf-to-word',cat:FILES,name:'PDF to Word Converter',desc:'Convert a PDF to an editable Word (.docx) file. Text and headings are kept; runs on your device.',
+mount(el){
+  dropUI(el,'Drop a PDF here or click to choose','application/pdf',false,async(files,w)=>{
+    const f=files[0];if(!f)return;
+    w.innerHTML='<div class="panel"><b>'+esc(f.name)+'</b> <span class="hint">'+fmt(f.size)+'</span><p class="hint" id="m">Reading\u2026</p></div>'+NOTE;
+    try{
+      const pdf=await openPdf(f);
+      const {pages,body}=await extractBlocks(pdf,(p,n)=>{$$(w,'#m').textContent='Reading page '+p+' of '+n+'\u2026';});
+      const chars=pages.reduce((a,b)=>a+b.reduce((c,k)=>c+k.text.length,0),0);
+      if(chars<20){$$(w,'#m').innerHTML='<span class="err">No selectable text found. This looks like a scanned PDF, which needs OCR. Nothing was converted.</span>';return;}
+      const blob=await buildDocx(pages,body);
+      $$(w,'#m').innerHTML='Done: '+pdf.numPages+' page(s), '+chars.toLocaleString()+' characters. <button class="btn sm" id="dl">Download .docx</button>';
+      $$(w,'#dl').onclick=()=>download(base(f)+'.docx',blob);
+    }catch(e){$$(w,'#m').innerHTML='<span class="err">Could not read this PDF: '+esc(e.message||e)+'</span>';}
+  });
+}});
+
+def({id:'pdf-to-text',cat:FILES,name:'PDF to Text Converter',desc:'Extract the text from a PDF as a plain .txt file you can copy.',
+mount(el){
+  dropUI(el,'Drop a PDF here or click to choose','application/pdf',false,async(files,w)=>{
+    const f=files[0];if(!f)return;
+    w.innerHTML='<div class="panel"><b>'+esc(f.name)+'</b><p class="hint" id="m">Reading\u2026</p></div>';
+    try{
+      const pdf=await openPdf(f);const {pages}=await extractBlocks(pdf,(p,n)=>{$$(w,'#m').textContent='Reading page '+p+' of '+n+'\u2026';});
+      const txt=pages.map((b,i)=>(pages.length>1?'--- Page '+(i+1)+' ---\n':'')+b.map(k=>k.text).join('\n\n')).join('\n\n');
+      if(txt.replace(/---.*---|\s/g,'').length<5){$$(w,'#m').innerHTML='<span class="err">No selectable text found (scanned PDF). OCR is not supported.</span>';return;}
+      w.innerHTML='<div class="panel"><b>'+esc(f.name)+'</b> <span class="hint">'+pdf.numPages+' page(s)</span><textarea readonly style="min-height:260px;margin-top:10px" id="o"></textarea><div class="row" style="margin-top:10px"><button class="btn sm ghost" id="c">Copy</button><button class="btn sm" id="d">Download .txt</button></div></div>';
+      $$(w,'#o').value=txt;$$(w,'#c').onclick=()=>copy(txt);$$(w,'#d').onclick=()=>download(base(f)+'.txt',new Blob([txt],{type:'text/plain'}));
+    }catch(e){$$(w,'#m').innerHTML='<span class="err">Could not read this PDF: '+esc(e.message||e)+'</span>';}
+  });
+}});
+
+def({id:'pdf-to-images',cat:FILES,name:'PDF to JPG / PNG Converter',desc:'Turn every PDF page into a JPG or PNG image, downloaded as a ZIP.',
+mount(el){
+  dropUI(el,'Drop a PDF here or click to choose','application/pdf',false,async(files,w)=>{
+    const f=files[0];if(!f)return;
+    try{
+      const pdf=await openPdf(f);
+      w.innerHTML='<div class="panel"><b>'+esc(f.name)+'</b> <span class="hint">'+pdf.numPages+' page(s)</span><div class="row" style="margin-top:12px">'+field('Format','<select class="sel" id="fm"><option value="jpeg">JPG</option><option value="png">PNG</option></select>')+field('Quality','<select class="sel" id="sc"><option value="1">Standard (72 dpi)</option><option value="2" selected>High (144 dpi)</option><option value="3">Very high (216 dpi)</option></select>')+'<button class="btn" id="go">Convert</button></div><p class="hint" id="m"></p><div id="pv" class="row"></div></div>';
+      $$(w,'#go').onclick=async()=>{
+        try{await loadLib('vendor-jszip.js');const z=new JSZip(),fm=$$(w,'#fm').value,sc=+$$(w,'#sc').value,ext=fm==='png'?'png':'jpg';$$(w,'#pv').innerHTML='';
+          for(let p=1;p<=pdf.numPages;p++){
+            $$(w,'#m').textContent='Rendering page '+p+' of '+pdf.numPages+'\u2026';
+            const page=await pdf.getPage(p),vp=page.getViewport({scale:sc}),cv=document.createElement('canvas');cv.width=Math.ceil(vp.width);cv.height=Math.ceil(vp.height);
+            const cx=cv.getContext('2d');if(fm==='jpeg'){cx.fillStyle='#fff';cx.fillRect(0,0,cv.width,cv.height);}
+            await page.render({canvasContext:cx,canvas:cv,viewport:vp}).promise;
+            const blob=await new Promise(r=>cv.toBlob(r,'image/'+fm,.92));
+            z.file(base(f)+'-page-'+String(p).padStart(3,'0')+'.'+ext,blob);
+            if(p<=6){const i=new Image();i.src=URL.createObjectURL(blob);i.style.cssText='height:90px;border:1px solid rgba(0,0,0,.12);border-radius:6px';$$(w,'#pv').appendChild(i);}
+          }
+          download(base(f)+'-images.zip',await z.generateAsync({type:'blob'}));$$(w,'#m').textContent='Done: '+pdf.numPages+' image(s) in a ZIP.';
+        }catch(e){$$(w,'#m').textContent='Failed: '+(e.message||e);}
+      };
+    }catch(e){w.innerHTML='<p class="err">Could not read this PDF: '+esc(e.message||e)+'</p>';}
+  });
+}});
+
+/* ---------- Word ---------- */
+const DOC_CSS='body{font:12pt/1.5 Calibri,Arial,sans-serif;max-width:760px;margin:24px auto;padding:0 20px;color:#111}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}img{max-width:100%}h1,h2,h3{line-height:1.25}';
+async function docxToHtml(f){
+  await loadLib('vendor-mammoth.js');
+  return mammoth.convertToHtml({arrayBuffer:await f.arrayBuffer()});
+}
+def({id:'word-to-pdf',cat:FILES,name:'Word to PDF Converter',desc:'Convert a Word (.docx) file to PDF using your browser\u2019s Save as PDF.',
+mount(el){
+  dropUI(el,'Drop a Word .docx file here or click to choose','.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document',false,async(files,w)=>{
+    const f=files[0];if(!f)return;
+    if(!/\.docx$/i.test(f.name)){w.innerHTML='<p class="err">Only .docx files are supported. Old .doc files: open in Word or Google Docs and save as .docx first.</p>';return;}
+    try{const r=await docxToHtml(f);
+      w.innerHTML='<div class="panel"><b>'+esc(f.name)+'</b><div class="row" style="margin-top:10px"><button class="btn" id="pr">Print / Save as PDF</button></div><p class="hint">In the print window choose "Save as PDF" as the destination. Formatting follows the document text, headings, lists, tables and images. Page headers, footers, exact fonts and page breaks may differ from Word.'+(r.messages.length?' ('+r.messages.length+' formatting note(s) from the converter.)':'')+'</p></div><div class="panel"><h3>Preview</h3><iframe id="fr" style="width:100%;height:420px;border:1px solid rgba(0,0,0,.12);border-radius:8px;background:#fff"></iframe></div>';
+      const doc='<!doctype html><meta charset="utf-8"><title>'+esc(base(f))+'</title><style>'+DOC_CSS+'</style>'+r.value;
+      $$(w,'#fr').srcdoc=doc;
+      $$(w,'#pr').onclick=()=>{const fr=$$(w,'#fr');fr.contentWindow.focus();fr.contentWindow.print();};
+    }catch(e){w.innerHTML='<p class="err">Could not read this file: '+esc(e.message||e)+'</p>';}
+  });
+}});
+
+def({id:'word-to-text',cat:FILES,name:'Word to Text & HTML',desc:'Extract plain text or clean HTML from a Word (.docx) file.',
+mount(el){
+  dropUI(el,'Drop a Word .docx file here or click to choose','.docx',false,async(files,w)=>{
+    const f=files[0];if(!f)return;
+    try{await loadLib('vendor-mammoth.js');const buf=await f.arrayBuffer();const [t,h]=await Promise.all([mammoth.extractRawText({arrayBuffer:buf}),mammoth.convertToHtml({arrayBuffer:buf})]);
+      w.innerHTML='<div class="panel"><b>'+esc(f.name)+'</b><div class="chip-row" style="margin-top:10px"><button class="chip on" data-k="t">Text</button><button class="chip" data-k="h">HTML</button></div><textarea readonly id="o" style="min-height:260px"></textarea><div class="row" style="margin-top:10px"><button class="btn sm ghost" id="c">Copy</button><button class="btn sm" id="d">Download</button></div></div>';
+      let k='t';const cur=()=>k==='t'?t.value:h.value;$$(w,'#o').value=cur();
+      w.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{w.querySelectorAll('.chip').forEach(x=>x.classList.remove('on'));c.classList.add('on');k=c.dataset.k;$$(w,'#o').value=cur();});
+      $$(w,'#c').onclick=()=>copy(cur());$$(w,'#d').onclick=()=>download(base(f)+(k==='t'?'.txt':'.html'),new Blob([cur()],{type:k==='t'?'text/plain':'text/html'}));
+    }catch(e){w.innerHTML='<p class="err">Could not read this file: '+esc(e.message||e)+'</p>';}
+  });
+}});
+
+/* ---------- Excel / CSV ---------- */
+def({id:'excel-to-csv',cat:'data',name:'Excel to CSV & JSON Converter',desc:'Convert an Excel (.xlsx) sheet to CSV or JSON. Pick any sheet.',
+mount(el){
+  dropUI(el,'Drop an Excel .xlsx or .csv file here or click to choose','.xlsx,.xls,.csv,.ods',false,async(files,w)=>{
+    const f=files[0];if(!f)return;
+    try{await loadLib('vendor-xlsx.js');const wb=XLSX.read(await f.arrayBuffer(),{type:'array'});
+      w.innerHTML='<div class="panel"><b>'+esc(f.name)+'</b><div class="row" style="margin-top:10px">'+field('Sheet','<select class="sel" id="sh">'+wb.SheetNames.map(n=>'<option>'+esc(n)+'</option>').join('')+'</select>')+field('Output','<select class="sel" id="fm"><option value="csv">CSV</option><option value="json">JSON</option></select>')+'</div><textarea readonly id="o" style="min-height:240px;margin-top:10px"></textarea><div class="row" style="margin-top:10px"><button class="btn sm ghost" id="c">Copy</button><button class="btn sm" id="d">Download</button></div><p class="hint">Formulas are converted to their last saved values. Formatting, charts and images are dropped.</p></div>';
+      const get=()=>{const s=wb.Sheets[$$(w,'#sh').value];return $$(w,'#fm').value==='csv'?XLSX.utils.sheet_to_csv(s):JSON.stringify(XLSX.utils.sheet_to_json(s,{defval:''}),null,2);};
+      const go=()=>{$$(w,'#o').value=get();};go();$$(w,'#sh').onchange=$$(w,'#fm').onchange=go;
+      $$(w,'#c').onclick=()=>copy($$(w,'#o').value);
+      $$(w,'#d').onclick=()=>{const j=$$(w,'#fm').value==='json';download(base(f)+'-'+$$(w,'#sh').value+(j?'.json':'.csv'),new Blob([$$(w,'#o').value],{type:j?'application/json':'text/csv'}));};
+    }catch(e){w.innerHTML='<p class="err">Could not read this file: '+esc(e.message||e)+'</p>';}
+  });
+}});
+
+def({id:'csv-to-excel',cat:'data',name:'CSV to Excel Converter',desc:'Turn a CSV file or pasted CSV into an Excel (.xlsx) workbook.',
+mount(el){
+  el.innerHTML='<div class="panel"><div class="row"><button class="btn ghost" id="pk">Choose CSV file</button><input type="file" accept=".csv,text/csv,.txt" id="fi" hidden></div><textarea id="t" style="min-height:180px;margin-top:10px" placeholder="Or paste CSV here\u2026">name,qty,price\nPen,10,2.5\nBook,3,120</textarea><div class="row" style="margin-top:10px"><button class="btn" id="go">Download .xlsx</button></div><p class="hint" id="m"></p></div>';
+  $$(el,'#pk').onclick=()=>$$(el,'#fi').click();
+  $$(el,'#fi').onchange=async()=>{const f=$$(el,'#fi').files[0];if(f)$$(el,'#t').value=await f.text();};
+  $$(el,'#go').onclick=async()=>{try{await loadLib('vendor-xlsx.js');const txt=$$(el,'#t').value;if(!txt.trim())throw new Error('Nothing to convert');
+    const wb=XLSX.read(txt,{type:'string'});const out=XLSX.write(wb,{bookType:'xlsx',type:'array'});download('converted.xlsx',new Blob([out],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));$$(el,'#m').textContent='Done.';}catch(e){$$(el,'#m').textContent=e.message||String(e);}};
+}});
+
+/* ---------- Text to PDF ---------- */
+def({id:'text-to-pdf',cat:FILES,name:'Text to PDF Converter',desc:'Turn plain text into a simple, paginated PDF.',
+mount(el){
+  el.innerHTML='<div class="panel"><textarea id="t" style="min-height:220px" placeholder="Paste or type text\u2026"></textarea><div class="row" style="margin-top:10px">'+field('Font size','<select class="sel" id="fs"><option>10</option><option selected>12</option><option>14</option></select>')+'<button class="btn" id="go">Download PDF</button></div><p class="hint" id="m">Uses a standard font: letters outside Western European languages (e.g. Hindi, Arabic, emoji) are replaced with ?.</p></div>';
+  $$(el,'#go').onclick=async()=>{try{await loadLib('vendor-pdf-lib.js');
+    const raw=$$(el,'#t').value;if(!raw.trim())throw new Error('Type some text first');
+    const clean=raw.replace(/\t/g,'    ').replace(/[^\n\x20-\x7e\u00a0-\u00ff]/g,'?');const lost=(clean.match(/\?/g)||[]).length-(raw.match(/\?/g)||[]).length;
+    const doc=await PDFLib.PDFDocument.create(),font=await doc.embedFont(PDFLib.StandardFonts.Helvetica),sz=+$$(el,'#fs').value,W=595,H=842,M=56,mw=W-2*M,lh=sz*1.4;
+    let page=doc.addPage([W,H]),y=H-M;
+    const wrap=line=>{const out=[];let cur='';for(const word of line.split(/(\s+)/)){const t=cur+word;if(font.widthOfTextAtSize(t,sz)>mw&&cur.trim()){out.push(cur.replace(/\s+$/,''));cur=word.replace(/^\s+/,'');}else cur=t;
+      while(font.widthOfTextAtSize(cur,sz)>mw){let i=cur.length;while(i>1&&font.widthOfTextAtSize(cur.slice(0,i),sz)>mw)i--;out.push(cur.slice(0,i));cur=cur.slice(i);}}out.push(cur);return out;};
+    for(const para of clean.split('\n'))for(const ln of wrap(para)){if(y<M){page=doc.addPage([W,H]);y=H-M;}if(ln.trim())page.drawText(ln,{x:M,y:y-sz,size:sz,font,color:PDFLib.rgb(.1,.1,.1)});y-=lh;}
+    download('text.pdf',new Blob([await doc.save()],{type:'application/pdf'}));$$(el,'#m').textContent='Done.'+(lost>0?' '+lost+' unsupported character(s) were replaced with ?.':'');
+  }catch(e){$$(el,'#m').textContent=e.message||String(e);}};
+}});
+})();
