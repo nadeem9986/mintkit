@@ -179,10 +179,11 @@ mount(el){
         ctx.fillRect(x,y,w,h);ctx.strokeRect(x,y,w,h);
       }
     }
-    const pos=e=>{const r=cv.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top];};
-    cv.onmousedown=e=>{[sx,sy]=pos(e);ex=ey=null;drag=true;draw();};
-    cv.onmousemove=e=>{if(drag){[ex,ey]=pos(e);draw();}};
-    cv.onmouseup=()=>{drag=false;
+    const pos=e=>{const r=cv.getBoundingClientRect();return[(e.clientX-r.left)*cv.width/r.width,(e.clientY-r.top)*cv.height/r.height];};
+    cv.style.touchAction='none';   /* pointer events so a finger can drag on phones; mouse events never fire for touch */
+    cv.onpointerdown=e=>{[sx,sy]=pos(e);ex=ey=null;drag=true;try{cv.setPointerCapture(e.pointerId);}catch(_){}draw();e.preventDefault();};
+    cv.onpointermove=e=>{if(drag){[ex,ey]=pos(e);draw();}};
+    cv.onpointerup=cv.onpointercancel=e=>{if(!drag)return;if(e&&e.type==='pointerup')[ex,ey]=pos(e);drag=false;
       const dl=work.querySelector('#cr-dl');
       if(ex!=null&&Math.abs(ex-sx)>5&&Math.abs(ey-sy)>5){
         dl.disabled=false;
