@@ -186,6 +186,42 @@ mount(el){
   gen();
 }});
 
+
+/* Password strength: cheapest way to build the password from patterns (dictionary words, repeats,
+   sequences, years, keyboard rows) plus brute-force characters. A small built-in word list is used,
+   so this is an estimate, and unlisted words are priced as random characters. */
+const MK_PW_WORDS=new Set(('password pass word passwd admin login welcome letmein qwerty qwertyuiop asdf asdfgh zxcvbn abc abcd iloveyou monkey dragon master shadow sunshine princess football baseball soccer hockey cricket superman batman trustno1 hello hunter freedom whatever secret summer winter spring autumn flower love baby angel michael jennifer jessica ashley daniel thomas charlie jordan tigger buster liverpool chelsea arsenal london india delhi mumbai bangalore krishna shiva ganesh sachin virat rohit dhoni computer internet google apple banana orange cherry purple yellow green black white silver golden blue red pink cat dog horse tiger lion bear wolf eagle phoenix ninja pirate wizard knight king queen prince happy lucky magic power super mega ultra star moon sun sky fire water earth wind storm thunder lightning rocket house home family friend life world team work money cash bank test demo guest user root default correct horse battery staple the and you that for not with this have from they will would there their what about which when your can said each she how other time year people some could them these then than first new old good great best little big long small high low open close start stop go run jump play game music movie book read write code data cloud tech mail email phone mobile android iphone windows linux server network system secure safe private public hello world nadeem ahmed khan ali mohammed rahul amit priya anil raj kumar singh sharma gupta patel reddy').split(' '));
+function MK_pwBits(p){
+  const n=p.length;
+  let pool=0;if(/[a-z]/.test(p))pool+=26;if(/[A-Z]/.test(p))pool+=26;if(/\d/.test(p))pool+=10;if(/[^a-zA-Z0-9]/.test(p))pool+=33;
+  const per=Math.log2(pool||1);
+  const leet={'@':'a','4':'a','3':'e','1':'l','!':'i','0':'o','$':'s','5':'s','7':'t','+':'t'};
+  const low=p.toLowerCase();
+  const norm=[...low].map(c=>leet[c]||c).join('');
+  const rows=['qwertyuiop','asdfghjkl','zxcvbnm','1234567890'];
+  const cost=new Array(n+1).fill(Infinity);cost[0]=0;
+  for(let i=0;i<n;i++){
+    if(cost[i]===Infinity)continue;
+    const relax=(j,c)=>{if(cost[i]+c<cost[j])cost[j]=cost[i]+c;};
+    relax(i+1,per);
+    for(let j=i+3;j<=Math.min(n,i+16);j++){
+      const seg=p.slice(i,j),l=low.slice(i,j),nl=norm.slice(i,j);
+      const caps=seg!==l?(seg[0]!==l[0]&&seg.slice(1)===l.slice(1)?1:Math.min(seg.length,4)):0;
+      const sub=nl!==l?2:0;
+      if(MK_PW_WORDS.has(l))relax(j,9+caps);
+      else if(MK_PW_WORDS.has(nl))relax(j,9+caps+sub);
+      if(/^(.)\1+$/.test(seg))relax(j,5+Math.log2(seg.length));
+      if(/^\d{4}$/.test(seg)&&/^(19|20)\d\d$/.test(seg))relax(j,7);
+      let asc=true,desc=true;
+      for(let k=1;k<l.length;k++){const d=l.charCodeAt(k)-l.charCodeAt(k-1);if(d!==1)asc=false;if(d!==-1)desc=false;}
+      if(asc||desc)relax(j,5+Math.log2(seg.length));
+      if(rows.some(r=>r.includes(l)||[...r].reverse().join('').includes(l)))relax(j,6+Math.log2(seg.length));
+    }
+  }
+  return Math.min(cost[n],n*per);
+}
+
+window.__mkPw=MK_pwBits;
 def({id:'password-strength', cat:'security', name:'Password Strength Checker', desc:'Estimate crack time from length, variety and patterns.',
 mount(el){
   el.innerHTML='<div class="panel"><input class="tin mono-in" id="ps-in" type="text" placeholder="Type a password (never leaves this tab)" autocomplete="off">'+
@@ -193,11 +229,7 @@ mount(el){
   '<p class="hint" id="ps-note"></p></div>';
   el.querySelector('#ps-in').addEventListener('input',e=>{
     const p=e.target.value;
-    let pool=0;
-    if(/[a-z]/.test(p))pool+=26;if(/[A-Z]/.test(p))pool+=26;
-    if(/\d/.test(p))pool+=10;if(/[^a-zA-Z0-9]/.test(p))pool+=32;
-    let bits=p.length*Math.log2(pool||1);
-    if(/^(.)\1+$/.test(p)||/^(0123|1234|abcd|qwerty|password)/i.test(p))bits=Math.min(bits,15);
+    const bits=p?MK_pwBits(p):0;
     const score=Math.max(0,Math.min(4,Math.floor(bits/20)));
     const labels=['Very weak','Weak','Okay','Strong','Excellent'];
     const cols=['#dc2626','#ea580c','#ca8a04','#16a34a','#15803d'];
